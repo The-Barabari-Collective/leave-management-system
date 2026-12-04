@@ -1,7 +1,8 @@
 const Leave = require("../models/Leave");
 const User = require("../models/User");
-const { sendLeaveEmail, sendApprovalEmail, sendCancellationEmail } = require("../services/emailService");
-const { parseDateUTC, calculateWorkingDays, isNationalHolidayUTC, formatDateIST } = require("../utils/dateUtils");
+const emailService = require("../services/emailService");
+const { sendLeaveEmail, sendApprovalEmail } = emailService;
+const { parseDateUTC, calculateWorkingDays, isNationalHolidayUTC, formatDateIST, getISTDateString, isPastDate } = require("../utils/dateUtils");
 const { getNotificationRecipients, getFinanceEmails } = require("../utils/recipientUtils");
 const { checkEmailCooldown } = require("../utils/cooldownUtils");
 const { buildLeaveDateFilter, getAvailableLeaveYears } = require("../utils/leaveFilterUtils");
@@ -85,12 +86,7 @@ exports.applyLeave = async (req, res) => {
     }
 
     // Determine today's date in YYYY-MM-DD according to Indian Standard Time (Asia/Kolkata)
-    const todayStr = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit"
-    }).format(new Date());
+    const todayStr = getISTDateString();
 
     if (isPastLeave) {
       // Past leaves must be strictly before today (yesterday or earlier)
@@ -462,6 +458,8 @@ exports.getMyleaves = async (req, res) => {
         month: from.toLocaleString("default", { month: "short", timeZone: "Asia/Kolkata" }),
         from: from.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" }),
         to: to.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" }),
+        fromDate: leave.fromDate,
+        toDate: leave.toDate,
         status: leave.status || "pending",
         rejectionReason: leave.rejectionReason || "",
         isPastLeave: Boolean(leave.isPastLeave),
@@ -538,7 +536,7 @@ exports.updateLeaveStatus = async (req, res) => {
     // Cancelled leaves cannot be modified
     if (leave.status === "cancelled") {
       return res.status(400).json({
-        message: "Status of a leave request cancelled by the employee cannot be updated."
+        message: "Status of a cancelled leave request cannot be updated."
       });
     }
 
@@ -782,19 +780,31 @@ exports.cancelLeave = async (req, res) => {
     }
 
     const previousStatus = leave.status;
+    const filter = { _id: leave._id, status: previousStatus, isPastLeave: { $ne: true } };
+    if (!isPrivilegedAdmin) {
+      if (!(leave.fromDate instanceof Date) || !Number.isFinite(leave.fromDate.getTime())) {
+        return res.status(400).json({ message: "This leave request cannot be cancelled because its start date is missing or invalid." });
+      }
+      if (isPastDate(leave.fromDate)) {
+        return res.status(400).json({ message: "Past pending leave requests cannot be cancelled." });
+      }
+      // Evaluate the IST cutoff again with MongoDB's clock when claiming cancellation.
+      filter.$expr = {
+        $and: [
+          { $eq: [{ $type: "$fromDate" }, "date"] },
+          { $gte: ["$fromDate", { $dateTrunc: { date: "$$NOW", unit: "day", timezone: "Asia/Kolkata" } }] }
+        ]
+      };
+    }
 
     // Atomically claim cancellation in MongoDB to prevent concurrent duplicate processing
     const updatedLeave = await Leave.findOneAndUpdate(
-      {
-        _id: leave._id,
-        status: previousStatus
-      },
+      filter,
       {
         $set: {
           status: "cancelled",
           cancelledFromStatus: previousStatus,
-          cancelledAt: new Date(),
-          cancelledBy: currentCaller._id
+          cancelledAt: new Date()
         }
       },
       { new: true }
@@ -802,7 +812,7 @@ exports.cancelLeave = async (req, res) => {
 
     if (!updatedLeave) {
       return res.status(400).json({
-        message: `This leave request is already cancelled or no longer in '${previousStatus}' status.`
+        message: "This leave request is no longer eligible for cancellation. Refresh to see its latest status."
       });
     }
 
@@ -856,8 +866,7 @@ exports.cancelLeave = async (req, res) => {
           $set: {
             status: previousStatus,
             cancelledFromStatus: null,
-            cancelledAt: null,
-            cancelledBy: null
+            cancelledAt: null
           }
         });
         return res.status(500).json({
@@ -874,7 +883,7 @@ exports.cancelLeave = async (req, res) => {
         isExtraLeave
       });
 
-      emailResult = await sendCancellationEmail({
+      emailResult = await emailService.sendCancellationEmail({
         leave: updatedLeave,
         employee: updatedLeave.user,
         cancelledBy: currentCaller,
@@ -970,7 +979,7 @@ exports.resendCancellationEmail = async (req, res) => {
     // Accurately determine the status this leave had prior to cancellation
     const previousStatus = leave.cancelledFromStatus || "pending";
 
-    const emailResult = await sendCancellationEmail({
+    const emailResult = await emailService.sendCancellationEmail({
       leave,
       employee: leave.user,
       cancelledBy: req.user,

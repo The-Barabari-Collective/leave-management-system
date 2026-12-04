@@ -2,6 +2,10 @@ import React, { useEffect } from "react";
 import { createPortal } from "react-dom";
 import EmailRetryButton from "./EmailRetryButton";
 import StatusBadge from "./StatusBadge";
+import {
+  getPendingLeaveCancellationBlockReason,
+  PAST_PENDING_CANCELLATION_MESSAGE,
+} from "../utils/leaveDateUtils";
 import { 
   X, 
   Calendar, 
@@ -40,6 +44,8 @@ export default function EmployeeLeaveViewModal({
   }, [isOpen]);
 
   if (!isOpen || !leave) return null;
+
+  const cancellationBlockReason = getPendingLeaveCancellationBlockReason(leave);
 
   const formatDisplayDate = (d) => {
     if (!d) return "-";
@@ -92,7 +98,7 @@ export default function EmployeeLeaveViewModal({
             <div className="p-3 bg-slate-100 border border-slate-200 rounded-2xl flex items-center gap-2 text-xs text-slate-700 font-medium">
               <Ban size={16} className="text-slate-500 shrink-0" />
               <span>
-                <strong>Leave Cancelled:</strong> This request was cancelled by you. No approval action is required.
+                <strong>Leave Cancelled:</strong> No approval action is required.
               </span>
             </div>
           )}
@@ -255,7 +261,7 @@ export default function EmployeeLeaveViewModal({
         {/* Footer */}
         <div className="px-4 py-3 sm:px-6 sm:py-4 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between gap-2">
           <div>
-            {onCancelLeave && leave.status === "pending" && (
+            {onCancelLeave && !cancellationBlockReason ? (
               <button
                 type="button"
                 disabled={isCancelling}
@@ -265,7 +271,11 @@ export default function EmployeeLeaveViewModal({
                 {isCancelling ? <Loader2 size={13} className="animate-spin text-rose-600" /> : <X size={14} />}
                 <span>Cancel Request</span>
               </button>
-            )}
+            ) : cancellationBlockReason === "past-start-date" ? (
+              <span className="text-xs font-medium text-slate-400 italic">
+                {PAST_PENDING_CANCELLATION_MESSAGE}
+              </span>
+            ) : null}
           </div>
 
           <button

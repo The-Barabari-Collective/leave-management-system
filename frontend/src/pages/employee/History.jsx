@@ -6,6 +6,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import API from "../../api/axiosConfig";
 import toast from "react-hot-toast";
 import { Loader2 } from "lucide-react";
+import { useEmployeeLeaveSelection } from "../../hooks/useEmployeeLeaveSelection";
 
 export default function History() {
   const [historyData, setHistoryData] = useState([]);
@@ -19,8 +20,13 @@ export default function History() {
   const [cancellingId, setCancellingId] = useState(null);
   const [cooldowns, setCooldowns] = useState({});
   const [cancellationCooldowns, setCancellationCooldowns] = useState({});
-  const [selectedLeaveForView, setSelectedLeaveForView] = useState(null);
-  const [selectedLeaveForCancel, setSelectedLeaveForCancel] = useState(null);
+  const {
+    selectedLeaveForView,
+    setSelectedLeaveForView,
+    selectedLeaveForCancel,
+    setSelectedLeaveForCancel,
+    handleCancelLeave,
+  } = useEmployeeLeaveSelection();
   const pollAttemptsRef = useRef(0);
 
   // Filter states
@@ -299,13 +305,6 @@ export default function History() {
     } finally {
       setRetryingCancellationId(null);
     }
-  };
-
-  // Open confirmation modal for leave cancellation (closes view modal to prevent stacking)
-  const handleCancelLeave = (leave) => {
-    if (!leave || leave.status !== "pending") return;
-    setSelectedLeaveForView(null);
-    setSelectedLeaveForCancel(leave);
   };
 
   // Perform confirmed cancellation
