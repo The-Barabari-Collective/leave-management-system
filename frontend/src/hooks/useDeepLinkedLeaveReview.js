@@ -2,10 +2,12 @@ import { useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
 import API from "../api/axiosConfig";
+import { useAuth } from "../context/AuthContext";
 import {
   clearPendingReviewLeaveId,
   getPendingReviewLeaveId,
-  isValidLeaveId
+  isValidLeaveId,
+  savePendingReviewLeaveId
 } from "../utils/reviewRedirect";
 
 /**
@@ -13,6 +15,7 @@ import {
  * while guarding against duplicate requests in React StrictMode.
  */
 export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
+  const { setUser } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const inFlightIdRef = useRef(null);
   const onLeaveLoadedRef = useRef(onLeaveLoaded);
@@ -73,9 +76,15 @@ export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
         cleanupDeepLink();
       })
       .catch((err) => {
-        // On 401, keep stored leaveId and stay silent — the auth redirect will handle login
-        if (err.response?.status === 401) return;
-        cleanupDeepLink();
+        const status = err.response?.status;
+        if (status === 401) {
+          savePendingReviewLeaveId(targetLeaveId);
+          setUser(null);
+          return;
+        }
+        if (status === 403 || status === 404) {
+          cleanupDeepLink();
+        }
         const data = err.response?.data;
         if (data?.isOwnLeave) {
           toast(data.message, { icon: "ℹ️" });
@@ -85,5 +94,5 @@ export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
         // Reset the ref so the user can retry if they navigate back
         inFlightIdRef.current = null;
       });
-  }, [targetLeaveId, queryLeaveId, setSearchParams]);
+  }, [targetLeaveId, queryLeaveId, setSearchParams, setUser]);
 }

@@ -67,8 +67,8 @@ describe("sendLeaveEmail — who gets the Review & Approve button", () => {
     assert.equal(result.success, true);
     assert.equal(sentCalls.length, 2);
 
-    const approverCall = sentCalls.find((c) => c.options?.idempotencyKey?.endsWith("-approver"));
-    const visibilityCall = sentCalls.find((c) => c.options?.idempotencyKey?.endsWith("-visibility"));
+    const approverCall = sentCalls.find((c) => /-approver-[a-f0-9]{16}$/.test(c.options?.idempotencyKey));
+    const visibilityCall = sentCalls.find((c) => /-visibility-[a-f0-9]{16}$/.test(c.options?.idempotencyKey));
 
     assert.ok(approverCall, "Expected an approver email call");
     assert.ok(visibilityCall, "Expected a visibility email call");
@@ -78,9 +78,9 @@ describe("sendLeaveEmail — who gets the Review & Approve button", () => {
     assert.match(approverCall.payload.html, /\/review-leave\/65f1a2b3c4d5e6f7a8b9c0d1/);
 
     assert.deepEqual(visibilityCall.payload.to, [
-      "teammate@barabaricollective.org",
       "admin@barabaricollective.org",
-      "founder@barabaricollective.org"
+      "founder@barabaricollective.org",
+      "teammate@barabaricollective.org"
     ]);
     assert.doesNotMatch(visibilityCall.payload.subject, /^\[Action Needed\] /);
     assert.match(visibilityCall.payload.html, /shared with you for visibility/i);
@@ -104,8 +104,8 @@ describe("sendLeaveEmail — who gets the Review & Approve button", () => {
     assert.equal(result.success, true);
     assert.equal(sentCalls.length, 2);
 
-    const approverCall = sentCalls.find((c) => c.options?.idempotencyKey?.endsWith("-approver"));
-    const visibilityCall = sentCalls.find((c) => c.options?.idempotencyKey?.endsWith("-visibility"));
+    const approverCall = sentCalls.find((c) => /-approver-[a-f0-9]{16}$/.test(c.options?.idempotencyKey));
+    const visibilityCall = sentCalls.find((c) => /-visibility-[a-f0-9]{16}$/.test(c.options?.idempotencyKey));
 
     assert.deepEqual(approverCall.payload.to, [
       "admin@barabaricollective.org",
@@ -135,8 +135,8 @@ describe("sendLeaveEmail — who gets the Review & Approve button", () => {
     });
 
     assert.equal(result.success, true);
-    const approverCall = sentCalls.find((c) => c.options?.idempotencyKey?.endsWith("-approver"));
-    const visibilityCall = sentCalls.find((c) => c.options?.idempotencyKey?.endsWith("-visibility"));
+    const approverCall = sentCalls.find((c) => /-approver-[a-f0-9]{16}$/.test(c.options?.idempotencyKey));
+    const visibilityCall = sentCalls.find((c) => /-visibility-[a-f0-9]{16}$/.test(c.options?.idempotencyKey));
 
     assert.deepEqual(approverCall.payload.to, [
       "admin@barabaricollective.org",
@@ -186,9 +186,30 @@ describe("sendLeaveEmail — who gets the Review & Approve button", () => {
 
     assert.equal(result.success, true);
     assert.equal(sentCalls.length, 1);
-    assert.equal(sentCalls[0].options?.idempotencyKey, "leave-65f1a2b3c4d5e6f7a8b9c0d1-past");
+    assert.match(sentCalls[0].options?.idempotencyKey, /^leave-65f1a2b3c4d5e6f7a8b9c0d1-past-[a-f0-9]{16}$/);
     assert.doesNotMatch(sentCalls[0].payload.html, /\/review-leave\//);
     assert.doesNotMatch(sentCalls[0].payload.subject, /^\[Action Needed\] /);
+  });
+
+  it("reuses keys for unchanged emails and changes only the key for a changed payload", async () => {
+    const lead = "lead@barabaricollective.org";
+    const input = {
+      leave: baseLeave,
+      employee: { name: "Asha", email: "asha@barabaricollective.org", vertical: "Tech" },
+      verticalLeadEmails: [lead],
+      founderEmails: "founder@barabaricollective.org",
+      recipients: ["member@barabaricollective.org", "admin@barabaricollective.org"]
+    };
+
+    await sendLeaveEmail(input);
+    await sendLeaveEmail({ ...input, recipients: [...input.recipients].reverse() });
+    await sendLeaveEmail({ ...input, recipients: [...input.recipients, "new@barabaricollective.org"] });
+
+    const [approver, visibility, retryApprover, retryVisibility, changedApprover, changedVisibility] = sentCalls;
+    assert.deepEqual(retryApprover, approver);
+    assert.deepEqual(retryVisibility, visibility);
+    assert.deepEqual(changedApprover, approver);
+    assert.notEqual(changedVisibility.options.idempotencyKey, visibility.options.idempotencyKey);
   });
 });
 

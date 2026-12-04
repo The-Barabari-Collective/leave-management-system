@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const { Resend } = require("resend");
 const {
   buildLeaveRequestEmail,
@@ -128,9 +129,20 @@ const sendLeaveEmail = async ({
 
     const client = getResendClient();
     const results = await Promise.all(
-      emailJobs.map(({ idempotencyKey, payload }) =>
-        client.emails.send(payload, idempotencyKey ? { idempotencyKey } : undefined)
-      )
+      emailJobs.map(({ idempotencyKey, payload }) => {
+        if (!idempotencyKey) return client.emails.send(payload);
+
+        // Keep both the payload and key stable when recipient order changes.
+        const orderedPayload = { ...payload, to: [...payload.to].sort() };
+        const payloadHash = createHash("sha256")
+          .update(JSON.stringify(orderedPayload))
+          .digest("hex")
+          .slice(0, 16);
+
+        return client.emails.send(orderedPayload, {
+          idempotencyKey: `${idempotencyKey}-${payloadHash}`
+        });
+      })
     );
 
     const failedResult = results.find((res) => res?.error);
