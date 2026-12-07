@@ -310,7 +310,7 @@ export default function LeaveDetailsModal({
             <form onSubmit={handleConfirmReject} className="p-4 bg-amber-50/80 border border-amber-200 rounded-2xl space-y-3 animate-fadeIn">
               <div className="flex items-center gap-2 text-amber-800 font-bold text-sm">
                 <RotateCcw size={16} />
-                <span>Revoke / Cancel Approved Leave</span>
+                <span>{leave.user?.isVerticalLead ? "Revoke Approval" : "Revoke / Cancel Approved Leave"}</span>
               </div>
               <div className="p-3 bg-white/90 rounded-xl border border-amber-200 text-xs text-amber-900 leading-relaxed">
                 <p className="font-semibold text-amber-800">⚠️ Balance Refund Notice:</p>
@@ -479,7 +479,7 @@ export default function LeaveDetailsModal({
                     title="Revoke this leave and refund balance to the employee"
                   >
                     <RotateCcw size={14} />
-                    <span>Revoke / Cancel Leave</span>
+                    <span>{leave.user?.isVerticalLead ? "Revoke Approval" : "Revoke / Cancel Leave"}</span>
                   </button>
                 )}
 

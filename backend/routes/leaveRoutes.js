@@ -12,6 +12,7 @@ const {
   resendCancellationEmail,
   getEmployeeLeaveDetails,
   getLeadRequestsForAdmin,
+  getUncoveredVerticalRequests,
   getLeaveForReview
 } = require("../controllers/leaveController");
 
@@ -33,5 +34,6 @@ router.get("/team-dashboard", ensureAuth, requireLeadOrAdmin, getTeamLeavesForLe
 
 // Admin-Only Lead Review Route
 router.get("/lead-requests", ensureAuth, requireAdmin, getLeadRequestsForAdmin);
+router.get("/uncovered-vertical-requests", ensureAuth, requireAdmin, getUncoveredVerticalRequests);
 
 module.exports = router;

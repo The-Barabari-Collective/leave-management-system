@@ -6,6 +6,7 @@ const { parseDateUTC, calculateWorkingDays, isNationalHolidayUTC, formatDateIST,
 const { getNotificationRecipients, getFinanceEmails } = require("../utils/recipientUtils");
 const { checkEmailCooldown } = require("../utils/cooldownUtils");
 const { buildLeaveDateFilter, getAvailableLeaveYears } = require("../utils/leaveFilterUtils");
+const { isRegularEmployee } = require("../utils/leavePermissions");
 const {
   getCurrentISTYear,
   getLeaveBalanceForYear,
@@ -19,6 +20,10 @@ const { TOTAL_PAID_LEAVES } = require("../constants/leaveConstants");
 
 // Active in-flight leave applications lock to prevent concurrent double-submissions
 const activeUserApplyLocks = new Set();
+
+const canLeadManageLeave = (caller, leave) =>
+  Boolean(caller.isVerticalLead && caller.vertical && caller.vertical === leave.vertical &&
+    isRegularEmployee(leave.user));
 
 // 1. APPLY LEAVE (Notifies Vertical Lead, Teammates & Admins)
 exports.applyLeave = async (req, res) => {
@@ -552,11 +557,10 @@ exports.updateLeaveStatus = async (req, res) => {
     }
 
     // Verify Authorization: Caller must be Admin/Founder OR the Vertical Lead of that team
-    const isAuthorized = isPrivilegedAdmin ||
-      (currentCaller.isVerticalLead && currentCaller.vertical === leave.vertical);
+    const isAuthorized = isPrivilegedAdmin || canLeadManageLeave(currentCaller, leave);
 
     if (!isAuthorized) {
-      return res.status(403).json({ message: "Access denied. Only Admins or the team's Vertical Lead can update leave status." });
+      return res.status(403).json({ message: "Vertical Leads can only update requests from employees in their own vertical. Admin approval is required for lead requests." });
     }
 
     const previousStatus = leave.status;
@@ -750,9 +754,11 @@ exports.cancelLeave = async (req, res) => {
 
     const isPrivilegedAdmin = currentCaller.role === "admin" || currentCaller.role === "founder";
 
-    // Verify ownership: only the owner or an admin/founder can cancel
     const isOwner = leave.user && leave.user._id.toString() === currentCaller._id.toString();
-    if (!isOwner && !isPrivilegedAdmin) {
+    const isLeadRequest = leave.user?.isVerticalLead || (isOwner && currentCaller.isVerticalLead);
+    // Lead requests follow the same self-service cancellation rules as employee requests.
+    const canOverrideCancellation = isPrivilegedAdmin && !isLeadRequest;
+    if (!isOwner && !canOverrideCancellation) {
       return res.status(403).json({ message: "Access denied. You can only cancel your own leave requests." });
     }
 
@@ -773,15 +779,17 @@ exports.cancelLeave = async (req, res) => {
     }
 
     // Approved leaves cannot be cancelled by employee (Admin/Founder override allowed)
-    if (leave.status === "approved" && !isPrivilegedAdmin) {
+    if (leave.status === "approved" && !canOverrideCancellation) {
       return res.status(400).json({
-        message: "Approved leaves cannot be cancelled by employees. Please contact your Admin to cancel an approved leave."
+        message: isLeadRequest
+          ? "Approved leave requests cannot be cancelled. Please contact your Admin to request a review."
+          : "Approved leaves cannot be cancelled by employees. Please contact your Admin to cancel an approved leave."
       });
     }
 
     const previousStatus = leave.status;
     const filter = { _id: leave._id, status: previousStatus, isPastLeave: { $ne: true } };
-    if (!isPrivilegedAdmin) {
+    if (!canOverrideCancellation) {
       if (!(leave.fromDate instanceof Date) || !Number.isFinite(leave.fromDate.getTime())) {
         return res.status(400).json({ message: "This leave request cannot be cancelled because its start date is missing or invalid." });
       }
@@ -1037,10 +1045,13 @@ exports.getTeamLeavesForLead = async (req, res) => {
       isDeleted: { $ne: true }
     }).select("name email leaveBalance yearlyLeaveBalances leaveYear isVerticalLead jobRole");
 
-    // 2. Base filter for leaves in this vertical (Excluding Lead's own requests)
+    // Leads only manage requests from regular employees on their team.
+    const excludedApplicants = isPrivilegedAdmin ? [] : await User.find({
+      $or: [{ isVerticalLead: true }, { role: { $in: ["admin", "founder"] } }]
+    }).select("_id");
     const baseFilter = {
       vertical: targetVertical,
-      user: { $ne: currentLead._id }
+      user: { $nin: [currentLead._id, ...excludedApplicants.map((applicant) => applicant._id)] }
     };
 
     const { status, year, month, balanceYear } = req.query;
@@ -1220,9 +1231,7 @@ exports.resendDecisionEmail = async (req, res) => {
 
     // Authorization: User must be Admin, Founder, OR the Vertical Lead of this vertical
     const isPrivilegedAdmin = req.user.role === "admin" || req.user.role === "founder";
-    const isLead = req.user.isVerticalLead && req.user.vertical === leave.vertical;
-
-    if (!isPrivilegedAdmin && !isLead) {
+    if (!isPrivilegedAdmin && !canLeadManageLeave(req.user, leave)) {
       return res.status(403).json({ message: "Access denied. Only Admins, Founders, or the team's Vertical Lead can resend decision notifications." });
     }
 
@@ -1411,7 +1420,7 @@ exports.getLeadRequestsForAdmin = async (req, res) => {
     const skip = (page - 1) * limit;
 
     const query = Leave.find(filter)
-      .populate("user", "name email vertical")
+      .populate("user", "name email vertical isVerticalLead")
       .sort({ createdAt: -1 });
 
     if (isPaginated) {
@@ -1445,7 +1454,61 @@ exports.getLeadRequestsForAdmin = async (req, res) => {
   }
 };
 
-// 11. GET SINGLE LEAVE FOR REVIEW (Deep-link endpoint for Vertical Leads & Admins)
+// GET EMPLOYEE REQUESTS FROM VERTICALS WITHOUT AN ACTIVE LEAD (Admin only)
+exports.getUncoveredVerticalRequests = async (req, res) => {
+  try {
+    const verticals = User.schema.path("vertical").enumValues.filter((vertical) => vertical !== "Operations");
+    const coveredVerticals = await User.distinct("vertical", {
+      vertical: { $in: verticals },
+      isVerticalLead: true,
+      isDeleted: { $ne: true },
+      role: { $nin: ["admin", "founder"] }
+    });
+    const covered = new Set(coveredVerticals);
+    const uncoveredVerticals = verticals.filter((vertical) => !covered.has(vertical));
+    const limit = 25;
+    const requestedPage = Math.max(1, parseInt(req.query.page, 10) || 1);
+    let filter;
+    let total = 0;
+    let pendingCount = 0;
+
+    if (uncoveredVerticals.length > 0) {
+      const employeeIds = await User.distinct("_id", {
+        vertical: { $in: uncoveredVerticals },
+        isVerticalLead: { $ne: true },
+        role: { $nin: ["admin", "founder"] }
+      });
+      const baseFilter = { vertical: { $in: uncoveredVerticals }, user: { $in: employeeIds } };
+      const pendingFilter = { ...baseFilter, status: "pending" };
+      const pendingOnly = req.query.status === "pending";
+      filter = pendingOnly ? pendingFilter : baseFilter;
+      const pendingTotal = Promise.resolve(Leave.countDocuments(pendingFilter));
+      [pendingCount, total] = await Promise.all([
+        pendingTotal,
+        pendingOnly ? pendingTotal : Leave.countDocuments(baseFilter)
+      ]);
+    }
+
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(requestedPage, totalPages);
+    const leaves = total === 0 ? [] : await Leave.find(filter)
+      .populate("user", "name email vertical")
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit);
+    res.json({
+      uncoveredVerticals,
+      leaves,
+      pendingCount,
+      pagination: { page, limit, total, totalPages, hasNextPage: page < totalPages, hasPrevPage: page > 1 }
+    });
+  } catch (err) {
+    console.error("Error fetching requests from verticals without a lead:", err);
+    res.status(500).json({ message: "Unable to load requests from verticals without a lead." });
+  }
+};
+
+// GET SINGLE LEAVE FOR REVIEW (Deep-link endpoint for Vertical Leads & Admins)
 exports.getLeaveForReview = async (req, res) => {
   try {
     const leave = await Leave.findById(req.params.id).populate(
@@ -1461,11 +1524,6 @@ exports.getLeaveForReview = async (req, res) => {
     const isPrivilegedAdmin = currentCaller.role === "admin" || currentCaller.role === "founder";
     const isOwner = Boolean(leave.user && leave.user._id.toString() === currentCaller._id.toString());
     const leaveVertical = leave.vertical || leave.user?.vertical;
-    const isTeamLead = Boolean(
-      currentCaller.isVerticalLead &&
-      currentCaller.vertical &&
-      currentCaller.vertical === leaveVertical
-    );
 
     if (isOwner && !isPrivilegedAdmin) {
       return res.status(403).json({
@@ -1474,7 +1532,7 @@ exports.getLeaveForReview = async (req, res) => {
       });
     }
 
-    if (!isPrivilegedAdmin && !isTeamLead) {
+    if (!isPrivilegedAdmin && !canLeadManageLeave(currentCaller, leave)) {
       return res.status(403).json({
         message: "Access denied. Only Admins, Founders, or the team's Vertical Lead can review this leave request."
       });

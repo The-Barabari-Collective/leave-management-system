@@ -168,30 +168,44 @@ describe("leaveController.cancelLeave — past pending leave restrictions", () =
     });
   }
 
-  it("allows a vertical lead to cancel their own today/future pending leave without setting cancelledBy", async (t) => {
-    const today = addDaysISTDate(0);
+  it("allows only the lead who submitted a future pending request to cancel it", async (t) => {
+    const tomorrow = addDaysISTDate(1);
     const leadId = "lead-1";
 
     mockLeaveLookup(t, {
       _id: "leave-lead-own",
-      user: { _id: leadId, name: "Lead", email: "lead@barabaricollective.org", vertical: "EdTech" },
+      user: { _id: leadId, name: "Lead", email: "lead@barabaricollective.org", vertical: "EdTech", isVerticalLead: true },
       vertical: "EdTech",
       type: "casual",
       days: 1,
-      fromDate: today,
-      toDate: today,
+      fromDate: tomorrow,
+      toDate: tomorrow,
       status: "pending",
       isPastLeave: false
     });
+
+    for (const caller of [
+      { _id: "other-lead", role: "employee", isVerticalLead: true, vertical: "EdTech" },
+      { _id: "admin", role: "admin" },
+      { _id: "founder", role: "founder" }
+    ]) {
+      const res = createMockRes();
+      await leaveController.cancelLeave({
+        params: { id: "leave-lead-own" },
+        user: caller
+      }, res);
+      assert.equal(res.statusCode, 403);
+      assert.equal(findOneAndUpdateCalled, false);
+    }
 
     const res = createMockRes();
     await leaveController.cancelLeave({
       params: { id: "leave-lead-own" },
       user: { _id: leadId, role: "employee", isVerticalLead: true, vertical: "EdTech" }
     }, res);
-
     assert.equal(res.statusCode, 200);
     assert.equal(findOneAndUpdateCalled, true);
+    assert.ok(cancellationFilter.$expr);
     assert.equal("cancelledBy" in cancellationUpdate.$set, false);
   });
 
@@ -391,4 +405,78 @@ describe("leaveController.cancelLeave — past pending leave restrictions", () =
     assert.match(res.body.message, /Past leaves cannot be cancelled/i);
     assert.equal(findOneAndUpdateCalled, false);
   });
+});
+
+describe("lead request review permissions", () => {
+  const teamLead = { _id: "lead-1", role: "employee", isVerticalLead: true, vertical: "EdTech" };
+  const applicantLead = { _id: "lead-2", role: "employee", isVerticalLead: true, vertical: "EdTech" };
+  const employee = { _id: "employee", role: "employee", vertical: "EdTech" };
+
+  it("denies review and both decisions on another lead's request", async (t) => {
+    mockPendingRequest(t, applicantLead);
+    const write = t.mock.method(Leave, "findOneAndUpdate");
+    const request = { params: { id: "leave-id" }, user: teamLead };
+    const review = createMockRes();
+    await leaveController.getLeaveForReview(request, review);
+    assert.equal(review.statusCode, 403);
+    for (const status of ["approved", "rejected"]) {
+      const decision = createMockRes();
+      await leaveController.updateLeaveStatus({
+        ...request, body: { status, rejectionReason: "Test reason" }
+      }, decision);
+      assert.equal(decision.statusCode, 403);
+    }
+    assert.equal(write.mock.callCount(), 0);
+  });
+
+  it("excludes lead and administrator requests from the lead's dashboard query", async (t) => {
+    t.mock.method(User, "find", (filter) => ({
+      select: async () => filter.$or ? [applicantLead, { _id: "admin" }] : []
+    }));
+    const find = t.mock.method(Leave, "find", () => ({
+      populate: () => ({
+        sort: () => ({ exec: async () => [] })
+      })
+    }));
+    t.mock.method(Leave, "countDocuments", async () => 0);
+    t.mock.method(Leave, "aggregate", async () => []);
+
+    const res = createMockRes();
+    await leaveController.getTeamLeavesForLead({ user: teamLead, query: {} }, res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(find.mock.calls[0].arguments[0].user.$nin, [
+      teamLead._id, applicantLead._id, "admin"
+    ]);
+  });
+
+  for (const [label, caller, applicant] of [
+    ["a lead reviewing an employee's request", teamLead, employee],
+    ["an admin reviewing a lead's request", { _id: "admin", role: "admin" }, applicantLead],
+    ["a founder reviewing a lead's request", { _id: "founder", role: "founder" }, applicantLead]
+  ]) {
+    it(`allows ${label} to review and decide it`, async (t) => {
+      const leave = mockPendingRequest(t, applicant);
+      const write = t.mock.method(Leave, "findOneAndUpdate", () => ({
+        populate: async () => ({ ...leave, user: null, status: "rejected" })
+      }));
+      t.mock.method(Leave, "findByIdAndUpdate", async () => ({}));
+      const request = { params: { id: leave._id }, user: caller };
+      const review = createMockRes();
+      await leaveController.getLeaveForReview(request, review);
+      assert.equal(review.body.leave, leave);
+
+      const decision = createMockRes();
+      await leaveController.updateLeaveStatus({
+        ...request, body: { status: "rejected", rejectionReason: "Test reason" }
+      }, decision);
+      assert.equal(decision.statusCode, 200);
+      assert.equal(write.mock.callCount(), 1);
+    });
+  }
+
+  function mockPendingRequest(t, user) {
+    const leave = { _id: "leave-id", user, vertical: user.vertical, status: "pending" };
+    t.mock.method(Leave, "findById", () => ({ populate: async () => leave }));
+    return leave;
+  }
 });

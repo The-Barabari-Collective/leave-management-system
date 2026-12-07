@@ -11,13 +11,11 @@ import {
 } from "../utils/reviewRedirect";
 
 /**
- * Fetches and opens a deep-linked leave request (from `?leaveId=` or post-login storage)
- * while guarding against duplicate requests in React StrictMode.
+ * Fetches and opens a deep-linked leave request from the URL or post-login storage.
  */
 export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
   const { setUser } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
-  const inFlightIdRef = useRef(null);
   const onLeaveLoadedRef = useRef(onLeaveLoaded);
 
   useEffect(() => {
@@ -29,10 +27,7 @@ export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
   const targetLeaveId = queryLeaveId || storedLeaveId;
 
   useEffect(() => {
-    if (!targetLeaveId) {
-      inFlightIdRef.current = null;
-      return;
-    }
+    if (!targetLeaveId) return;
 
     if (!isValidLeaveId(targetLeaveId)) {
       clearPendingReviewLeaveId();
@@ -43,15 +38,10 @@ export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
           return next;
         }, { replace: true });
       }
-      inFlightIdRef.current = null;
       return;
     }
 
-    if (inFlightIdRef.current === targetLeaveId) {
-      return;
-    }
-
-    inFlightIdRef.current = targetLeaveId;
+    const controller = new AbortController();
 
     const cleanupDeepLink = () => {
       clearPendingReviewLeaveId();
@@ -64,8 +54,10 @@ export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
       }
     };
 
-    API.get(`/leave/review/${targetLeaveId}`)
+    API.get(`/leave/review/${targetLeaveId}`, { signal: controller.signal })
       .then((res) => {
+        if (controller.signal.aborted) return;
+
         if (res.data?.leave) {
           const { status } = res.data.leave;
           if (status && status !== "pending") {
@@ -76,6 +68,8 @@ export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
         cleanupDeepLink();
       })
       .catch((err) => {
+        if (controller.signal.aborted) return;
+
         const status = err.response?.status;
         if (status === 401) {
           savePendingReviewLeaveId(targetLeaveId);
@@ -91,8 +85,8 @@ export default function useDeepLinkedLeaveReview(onLeaveLoaded) {
         } else {
           toast.error(data?.message || "Unable to open the requested leave.");
         }
-        // Reset the ref so the user can retry if they navigate back
-        inFlightIdRef.current = null;
       });
+
+    return () => controller.abort();
   }, [targetLeaveId, queryLeaveId, setSearchParams, setUser]);
 }
