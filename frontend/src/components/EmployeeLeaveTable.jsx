@@ -1,6 +1,7 @@
 import React from "react";
 import StatusBadge from "./StatusBadge";
 import EmailRetryButton from "./EmailRetryButton";
+import { getPendingLeaveCancellationBlockReason } from "../utils/leaveDateUtils";
 import { Eye, CheckCircle2, AlertCircle, Loader2, Calendar, X } from "lucide-react";
 
 export default function EmployeeLeaveTable({
@@ -177,7 +178,7 @@ export default function EmployeeLeaveTable({
 
                   <td className="py-3.5 px-3 sm:py-4 sm:px-5 text-right whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1.5 sm:gap-2">
-                      {onCancelLeave && item.status === "pending" && (
+                      {onCancelLeave && !getPendingLeaveCancellationBlockReason(item) && (
                         <button
                           type="button"
                           disabled={cancellingId === item._id}

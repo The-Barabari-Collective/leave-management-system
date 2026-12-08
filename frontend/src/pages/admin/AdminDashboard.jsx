@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../../api/axiosConfig";
 import toast from "react-hot-toast";
@@ -22,11 +22,17 @@ export default function AdminDashboard() {
   const navigate = useNavigate();
   const { user: currentUser } = useAuth();
 
-  const [activeTab, setActiveTab] = useState("all"); // "all" | "operations" | "leadApprovals"
+  const [activeTab, setActiveTab] = useState("all");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [selectedVertical, setSelectedVertical] = useState("All");
   const [employees, setEmployees] = useState([]);
+  const [uncoveredQueue, setUncoveredQueue] = useState(null);
+  const [uncoveredStatus, setUncoveredStatus] = useState("all");
+  const [uncoveredLoading, setUncoveredLoading] = useState(false);
+  const uncoveredRequestRef = useRef(0);
+  const uncoveredPage = uncoveredQueue?.pagination.page ?? 1;
+  const hasUncoveredVerticals = (uncoveredQueue?.uncoveredVerticals.length ?? 0) > 0;
   
   // Operations Vertical (Tab 2) State
   const [opsData, setOpsData] = useState({ teamLeaves: [] });
@@ -126,6 +132,14 @@ export default function AdminDashboard() {
             : l
         )
       }));
+      setUncoveredQueue((prev) => prev && ({
+        ...prev,
+        leaves: prev.leaves.map((leave) =>
+          leave._id === leaveId
+            ? { ...leave, decisionEmailStatus: "sent", decisionEmailError: "" }
+            : leave
+        )
+      }));
     } catch (err) {
       const remainingSeconds = err.response?.data?.remainingSeconds;
       if (err.response?.status === 429 && remainingSeconds) {
@@ -153,6 +167,25 @@ export default function AdminDashboard() {
     }
   });
 
+  const fetchUncoveredRequests = async (page = uncoveredPage, status = uncoveredStatus) => {
+    const requestId = ++uncoveredRequestRef.current;
+    setUncoveredLoading(true);
+    try {
+      const { data } = await API.get("/leave/uncovered-vertical-requests", { params: { page, status } });
+      if (requestId !== uncoveredRequestRef.current) return;
+      setUncoveredQueue(data);
+      if (data.uncoveredVerticals.length === 0) {
+        setActiveTab((tab) => tab === "uncovered" ? "all" : tab);
+      }
+    } catch (err) {
+      if (requestId === uncoveredRequestRef.current && err.response?.status !== 401) {
+        toast.error("Could not load requests from verticals without a lead.");
+      }
+    } finally {
+      if (requestId === uncoveredRequestRef.current) setUncoveredLoading(false);
+    }
+  };
+
   // Combined fetch function using Promise.all to prevent loading state flicker
   const fetchAllDashboardData = async () => {
     try {
@@ -160,7 +193,8 @@ export default function AdminDashboard() {
       const [empRes, opsRes, leadRes] = await Promise.all([
         API.get("/users/all"),
         API.get(`/leave/team-dashboard?vertical=Operations&page=1&limit=${opsPageSize}`),
-        API.get(`/leave/lead-requests?page=1&limit=${leadPageSize}`)
+        API.get(`/leave/lead-requests?page=1&limit=${leadPageSize}`),
+        fetchUncoveredRequests()
       ]);
 
       setEmployees(Array.isArray(empRes.data) ? empRes.data : []);
@@ -376,6 +410,7 @@ export default function AdminDashboard() {
     await Promise.all([
       fetchLeadLeaves(leadPage, leadPageSize, leadVerticalFilter, leadYearFilter, leadMonthFilter, leadStatusFilter, true),
       fetchOpsLeaves(opsPage, opsPageSize, opsYearFilter, opsMonthFilter, opsStatusFilter, true),
+      fetchUncoveredRequests(),
       API.get("/users/all").then((res) => setEmployees(res.data)).catch(() => {})
     ]);
   };
@@ -462,6 +497,27 @@ export default function AdminDashboard() {
             </span>
           )}
         </button>
+        {hasUncoveredVerticals && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("uncovered");
+              fetchUncoveredRequests();
+            }}
+            className={`py-2.5 px-3 sm:pb-3 sm:px-4 font-bold transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
+              activeTab === "uncovered"
+                ? "border-b-2 border-primary text-primary"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <span>Needs Admin Review</span>
+            {uncoveredQueue.pendingCount > 0 && (
+              <span className="bg-amber-500 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">
+                {uncoveredQueue.pendingCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {/* TAB 1: ALL EMPLOYEES */}
@@ -678,6 +734,58 @@ export default function AdminDashboard() {
             itemLabel="requests"
           />
         </div>
+      )}
+
+      {activeTab === "uncovered" && hasUncoveredVerticals && (
+        <section className="bg-white rounded-2xl sm:rounded-3xl shadow-md p-4 sm:p-6 border border-slate-100 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-slate-800">Needs Admin Review</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Verticals without an active lead: {uncoveredQueue.uncoveredVerticals.join(", ")}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <select
+                aria-label="Leave status"
+                value={uncoveredStatus}
+                onChange={(event) => {
+                  const status = event.target.value;
+                  setUncoveredStatus(status);
+                  fetchUncoveredRequests(1, status);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2"
+              >
+                <option value="all">All statuses</option>
+                <option value="pending">Pending only</option>
+              </select>
+              <button
+                type="button"
+                disabled={uncoveredLoading}
+                onClick={() => fetchUncoveredRequests()}
+                className="rounded-lg border border-slate-200 px-3 py-2 font-semibold disabled:opacity-50"
+              >
+                Refresh
+              </button>
+            </div>
+          </div>
+          <ApprovalLeaveTable
+            leaves={uncoveredQueue.leaves}
+            loading={uncoveredLoading}
+            memberColumnLabel="Employee"
+            showVertical
+            onViewLeave={setSelectedLeaveForDetails}
+            onResendEmail={handleResendDecisionEmail}
+            retryingId={retryingDecisionId}
+            cooldowns={decisionCooldowns}
+            emptyMessage="No requests match the selected status."
+          />
+          <TablePagination
+            pagination={uncoveredQueue.pagination}
+            loading={uncoveredLoading}
+            onPageChange={(page) => fetchUncoveredRequests(page)}
+          />
+        </section>
       )}
 
       <CreateUserModal

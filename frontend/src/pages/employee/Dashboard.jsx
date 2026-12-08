@@ -15,6 +15,7 @@ import {
   FileText,
 } from "lucide-react";
 import { getNationalHolidays } from "../../constants/leaveConstants";
+import { useEmployeeLeaveSelection } from "../../hooks/useEmployeeLeaveSelection";
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -32,8 +33,13 @@ export default function Dashboard() {
   const [availableYears, setAvailableYears] = useState([currentSysYear, currentSysYear + 1]);
 
   // Modal inspection state
-  const [selectedLeaveForView, setSelectedLeaveForView] = useState(null);
-  const [selectedLeaveForCancel, setSelectedLeaveForCancel] = useState(null);
+  const {
+    selectedLeaveForView,
+    setSelectedLeaveForView,
+    selectedLeaveForCancel,
+    setSelectedLeaveForCancel,
+    handleCancelLeave,
+  } = useEmployeeLeaveSelection();
   const [retryingId, setRetryingId] = useState(null);
   const [retryingCancellationId, setRetryingCancellationId] = useState(null);
   const [cancellingId, setCancellingId] = useState(null);
@@ -286,13 +292,6 @@ export default function Dashboard() {
     } finally {
       setRetryingCancellationId(null);
     }
-  };
-
-  // Open confirmation modal for leave cancellation (closes view modal to prevent stacking)
-  const handleCancelLeave = (leave) => {
-    if (!leave || leave.status !== "pending") return;
-    setSelectedLeaveForView(null);
-    setSelectedLeaveForCancel(leave);
   };
 
   // Perform confirmed cancellation

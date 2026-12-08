@@ -1,5 +1,6 @@
 const { createHash } = require("node:crypto");
 const { Resend } = require("resend");
+const { isRegularEmployee } = require("../utils/leavePermissions");
 const {
   buildLeaveRequestEmail,
   buildLeaveDecisionEmail,
@@ -49,9 +50,7 @@ const sendLeaveEmail = async ({
   const effectiveFounder = founderEmails || process.env.FOUNDER_EMAILS || process.env.FOUNDER_EMAIL || "";
   const applicantEmail = (employee?.email || "").trim().toLowerCase();
 
-  // Regular employee requests send Review & Approve button to Vertical Lead(s),
-  // falling back to Admins & Founders if the vertical has no eligible Vertical Lead;
-  // Vertical Lead requests send Review & Approve button only to Admins & Founders.
+  // Leads review regular employees' requests. Admins and founders cover all other requests.
   const sanitizedLeadEmails = sanitizeEmails(verticalLeadEmails).filter(
     (email) => email !== applicantEmail
   );
@@ -59,9 +58,9 @@ const sendLeaveEmail = async ({
     (email) => email !== applicantEmail
   );
   const reviewActionEmails =
-    employee?.isVerticalLead || sanitizedLeadEmails.length === 0
-      ? sanitizedAdminEmails
-      : sanitizedLeadEmails;
+    isRegularEmployee(employee) && sanitizedLeadEmails.length > 0
+      ? sanitizedLeadEmails
+      : sanitizedAdminEmails;
 
   const reviewActionSet = new Set(reviewActionEmails);
   const otherEmails = sanitizeEmails([...recipients, effectiveFounder]).filter(

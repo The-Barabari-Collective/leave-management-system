@@ -145,6 +145,32 @@ describe("sendLeaveEmail — who gets the Review & Approve button", () => {
     assert.deepEqual(visibilityCall.payload.to, ["teammate@barabaricollective.org"]);
   });
 
+  for (const role of ["admin", "founder"]) {
+    it(`sends the review action to other admins and founders when a non-lead ${role} applies`, async () => {
+      const applicant = "applicant@barabaricollective.org";
+      const lead = "lead@barabaricollective.org";
+      const admin = "admin@barabaricollective.org";
+      const founder = "founder@barabaricollective.org";
+      const result = await sendLeaveEmail({
+        leave: baseLeave,
+        employee: { email: applicant, role, vertical: "Placement", isVerticalLead: false },
+        verticalLeadEmails: [lead],
+        adminEmails: role === "admin" ? [admin, applicant] : [admin],
+        founderEmails: role === "founder" ? `${founder},${applicant}` : founder,
+        recipients: [applicant, lead, admin]
+      });
+
+      assert.equal(result.success, true);
+      assert.equal(sentCalls.length, 2);
+      const action = sentCalls.find(({ payload }) => payload.subject.startsWith("[Action Needed] "));
+      const visibility = sentCalls.find((call) => call !== action);
+      assert.deepEqual(action?.payload.to, [admin, founder]);
+      assert.match(action.payload.html, /\/review-leave\/65f1a2b3c4d5e6f7a8b9c0d1/);
+      assert.deepEqual(visibility?.payload.to, [lead]);
+      assert.doesNotMatch(visibility.payload.html, /\/review-leave\//);
+    });
+  }
+
   it("excludes the applicant even if they are an admin or vertical lead", async () => {
     const result = await sendLeaveEmail({
       leave: baseLeave,

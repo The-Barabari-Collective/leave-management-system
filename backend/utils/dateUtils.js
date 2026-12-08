@@ -48,30 +48,27 @@ const calculateWorkingDays = (fromDate, toDate, excludeSundays = true, excludeHo
   return days;
 };
 
-// Check if a date string or Date object is strictly before today in Indian Standard Time (yesterday or earlier)
-const isPastDate = (dateInput) => {
-  if (!dateInput) return false;
-
-  let targetDateStr;
-  if (typeof dateInput === "string") {
-    targetDateStr = dateInput.split("T")[0];
-  } else if (dateInput instanceof Date && !isNaN(dateInput.getTime())) {
-    targetDateStr = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit"
-    }).format(dateInput);
-  } else {
-    return false;
+// Format a Date or timestamp into YYYY-MM-DD in Indian Standard Time (Asia/Kolkata)
+const getISTDateString = (dateInput = new Date()) => {
+  if (!dateInput) return null;
+  if (typeof dateInput === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
+    return dateInput.trim();
   }
-
-  const todayISTStr = new Intl.DateTimeFormat("en-CA", {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
     year: "numeric",
     month: "2-digit",
     day: "2-digit"
-  }).format(new Date());
+  }).format(d);
+};
+
+// Check if a date string or Date object is strictly before today in Indian Standard Time (yesterday or earlier)
+const isPastDate = (dateInput, referenceDate = new Date()) => {
+  const targetDateStr = getISTDateString(dateInput);
+  const todayISTStr = getISTDateString(referenceDate);
+  if (!targetDateStr || !todayISTStr) return false;
 
   // Lexicographical comparison of YYYY-MM-DD strings is deterministic and timezone-proof
   return targetDateStr < todayISTStr;
@@ -88,6 +85,7 @@ module.exports = {
   isNationalHolidayUTC,
   parseDateUTC,
   calculateWorkingDays,
+  getISTDateString,
   isPastDate,
   formatDateIST
 };
