@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const { Resend } = require("resend");
 const {
   buildLeaveRequestEmail,
@@ -40,11 +41,33 @@ const sendLeaveEmail = async ({
   leave,
   employee,
   recipients = [],
+  verticalLeadEmails = [],
+  adminEmails = [],
   founderEmails
 }) => {
   const sender = getSenderEmail();
   const effectiveFounder = founderEmails || process.env.FOUNDER_EMAILS || process.env.FOUNDER_EMAIL || "";
-  const allEmails = sanitizeEmails([...recipients, effectiveFounder]);
+  const applicantEmail = (employee?.email || "").trim().toLowerCase();
+
+  // Regular employee requests send Review & Approve button to Vertical Lead(s),
+  // falling back to Admins & Founders if the vertical has no eligible Vertical Lead;
+  // Vertical Lead requests send Review & Approve button only to Admins & Founders.
+  const sanitizedLeadEmails = sanitizeEmails(verticalLeadEmails).filter(
+    (email) => email !== applicantEmail
+  );
+  const sanitizedAdminEmails = sanitizeEmails([...adminEmails, effectiveFounder]).filter(
+    (email) => email !== applicantEmail
+  );
+  const reviewActionEmails =
+    employee?.isVerticalLead || sanitizedLeadEmails.length === 0
+      ? sanitizedAdminEmails
+      : sanitizedLeadEmails;
+
+  const reviewActionSet = new Set(reviewActionEmails);
+  const otherEmails = sanitizeEmails([...recipients, effectiveFounder]).filter(
+    (email) => !reviewActionSet.has(email) && email !== applicantEmail
+  );
+  const allEmails = Array.from(new Set([...reviewActionEmails, ...otherEmails]));
 
   try {
     if (!process.env.RESEND_API_KEY || process.env.RESEND_API_KEY.trim() === "") {
@@ -57,14 +80,74 @@ const sendLeaveEmail = async ({
       return { success: false, error: "No valid recipient emails found." };
     }
 
-    const { subject, html } = buildLeaveRequestEmail({ leave, employee });
+    const leaveId = leave?._id ? String(leave._id) : null;
+    const emailJobs = [];
+    if (leave?.isPastLeave) {
+      const { subject, html } = buildLeaveRequestEmail({
+        leave,
+        employee,
+        includeReviewAction: false
+      });
+      emailJobs.push({
+        idempotencyKey: leaveId ? `leave-${leaveId}-past` : undefined,
+        payload: { from: sender, to: allEmails, subject, html }
+      });
+    } else {
+      if (reviewActionEmails.length > 0) {
+        const approverTemplate = buildLeaveRequestEmail({
+          leave,
+          employee,
+          includeReviewAction: true
+        });
+        emailJobs.push({
+          idempotencyKey: leaveId ? `leave-${leaveId}-approver` : undefined,
+          payload: {
+            from: sender,
+            to: reviewActionEmails,
+            subject: approverTemplate.subject,
+            html: approverTemplate.html
+          }
+        });
+      }
+      if (otherEmails.length > 0) {
+        const generalTemplate = buildLeaveRequestEmail({
+          leave,
+          employee,
+          includeReviewAction: false
+        });
+        emailJobs.push({
+          idempotencyKey: leaveId ? `leave-${leaveId}-visibility` : undefined,
+          payload: {
+            from: sender,
+            to: otherEmails,
+            subject: generalTemplate.subject,
+            html: generalTemplate.html
+          }
+        });
+      }
+    }
 
-    const { data, error } = await getResendClient().emails.send({
-      from: sender,
-      to: allEmails,
-      subject,
-      html
-    });
+    const client = getResendClient();
+    const results = await Promise.all(
+      emailJobs.map(({ idempotencyKey, payload }) => {
+        if (!idempotencyKey) return client.emails.send(payload);
+
+        // Keep both the payload and key stable when recipient order changes.
+        const orderedPayload = { ...payload, to: [...payload.to].sort() };
+        const payloadHash = createHash("sha256")
+          .update(JSON.stringify(orderedPayload))
+          .digest("hex")
+          .slice(0, 16);
+
+        return client.emails.send(orderedPayload, {
+          idempotencyKey: `${idempotencyKey}-${payloadHash}`
+        });
+      })
+    );
+
+    const failedResult = results.find((res) => res?.error);
+    const error = failedResult?.error;
+    const data = results.map((res) => res?.data).filter(Boolean);
 
     if (error) {
       console.error("==================================================");
@@ -111,10 +194,15 @@ const sendLeaveEmail = async ({
       };
     }
 
-    console.log("[Resend Accepted]: Leave email accepted by provider. ID:", data?.id);
+    const messageId =
+      data?.id ||
+      data?.data?.[0]?.id ||
+      (Array.isArray(data) ? data[0]?.id : undefined);
+
+    console.log("[Resend Accepted]: Leave email accepted by provider. ID:", messageId);
     return {
       success: true,
-      messageId: data?.id
+      messageId
     };
   } catch (err) {
     console.error("==================================================");
